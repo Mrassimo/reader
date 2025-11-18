@@ -14,14 +14,93 @@
         .book-meta { color: #666; font-size: 0.9em; margin-bottom: 15px; }
         .btn { display: inline-block; background: #3498db; color: white; text-decoration: none; padding: 8px 15px; border-radius: 4px; font-size: 0.9em; }
         .btn:hover { background: #2980b9; }
+
+        /* Upload Area */
+        .upload-area {
+            border: 2px dashed #3498db;
+            border-radius: 8px;
+            padding: 30px;
+            margin: 20px 0;
+            text-align: center;
+            background: #f8f9fa;
+            transition: all 0.3s ease;
+            cursor: pointer;
+        }
+        .upload-area:hover { border-color: #2980b9; background: #e3f2fd; }
+        .upload-area.drag-over { border-color: #27ae60; background: #d4edda; }
+        .upload-area.uploading { opacity: 0.6; pointer-events: none; cursor: progress; }
+        .upload-text { color: #666; margin-bottom: 10px; }
+        .upload-hint { font-size: 0.85em; color: #999; }
+
+        /* Upload Progress */
+        .upload-progress { margin-top: 20px; display: none; }
+        .progress-bar {
+            background: #e9ecef;
+            border-radius: 4px;
+            overflow: hidden;
+            height: 6px;
+            margin-bottom: 10px;
+        }
+        .progress-fill { background: #3498db; height: 100%; width: 0%; transition: width 0.3s ease; }
+        .upload-status { color: #666; font-size: 0.9em; }
+
+        /* File List */
+        .file-list { list-style: none; margin: 15px 0 0; padding: 0; }
+        .file-item { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px solid #f1f1f1; }
+        .file-item:last-child { border-bottom: none; }
+        .file-details { display: flex; flex-direction: column; }
+        .file-name { font-weight: 600; color: #2c3e50; }
+        .file-meta { font-size: 0.8em; color: #888; }
+        .file-status { font-size: 0.85em; }
+        .file-status.pending { color: #f39c12; }
+        .file-status.success { color: #27ae60; }
+        .file-status.error { color: #c0392b; }
+
+        .upload-actions { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; gap: 12px; }
+        .cancel-btn {
+            background: transparent;
+            border: 1px solid #adb5bd;
+            border-radius: 4px;
+            padding: 8px 14px;
+            font-size: 0.9em;
+            color: #495057;
+            cursor: pointer;
+        }
+        .cancel-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+        .upload-feedback { flex: 1; font-size: 0.9em; color: #495057; }
     </style>
 </head>
 <body>
     <div class="container">
         <h1>Library</h1>
 
+        <!-- Drag & Drop Upload Area -->
+        <div class="upload-area" id="uploadArea">
+            <div class="upload-text">
+                <strong>Drop EPUB and PDF files here</strong> or click to browse
+            </div>
+            <div class="upload-hint">
+                Upload EPUB and PDF files to add them to your library
+            </div>
+            <input type="file" id="fileInput" multiple accept=".epub,.pdf" style="display: none;">
+        </div>
+
+        <!-- Upload Progress -->
+        <div class="upload-progress" id="uploadProgress">
+            <div class="progress-bar">
+                <div class="progress-fill" id="progressFill"></div>
+            </div>
+            <div class="upload-status" id="uploadStatus">Select EPUB or PDF files to begin.</div>
+        </div>
+
+        <ul class="file-list" id="fileList" aria-live="polite"></ul>
+        <div class="upload-actions">
+            <button type="button" class="cancel-btn" id="cancelUpload" disabled>Cancel Upload</button>
+            <div class="upload-feedback" id="uploadFeedback" aria-live="polite"></div>
+        </div>
+
         {% if not books %}
-            <p>No processed books found. Run <code>reader3.py</code> on an epub first.</p>
+            <p>No processed books found. Upload an EPUB file to get started.</p>
         {% endif %}
 
         <div class="book-grid">
@@ -37,5 +116,335 @@
             {% endfor %}
         </div>
     </div>
+
+    <script>
+        const uploadArea = document.getElementById('uploadArea');
+        const fileInput = document.getElementById('fileInput');
+        const uploadProgress = document.getElementById('uploadProgress');
+        const progressFill = document.getElementById('progressFill');
+        const uploadStatus = document.getElementById('uploadStatus');
+        const fileList = document.getElementById('fileList');
+        const uploadFeedback = document.getElementById('uploadFeedback');
+        const cancelUploadBtn = document.getElementById('cancelUpload');
+
+        const MAX_SIZE = 50 * 1024 * 1024;
+        const ALLOWED_EXTENSIONS = ['epub', 'pdf'];
+
+        const uploadState = {
+            activeRequest: null,
+            isUploading: false,
+            statusMap: new Map(),
+            lastUploadCount: 0
+        };
+
+        uploadArea.addEventListener('click', () => {
+            if (!uploadState.isUploading) {
+                fileInput.click();
+            }
+        });
+
+        uploadArea.addEventListener('dragover', (event) => {
+            event.preventDefault();
+            if (uploadState.isUploading) {
+                return;
+            }
+            uploadArea.classList.add('drag-over');
+        });
+
+        uploadArea.addEventListener('dragleave', () => {
+            uploadArea.classList.remove('drag-over');
+        });
+
+        uploadArea.addEventListener('drop', (event) => {
+            event.preventDefault();
+            uploadArea.classList.remove('drag-over');
+            if (!uploadState.isUploading) {
+                handleFiles(event.dataTransfer.files);
+            }
+        });
+
+        fileInput.addEventListener('change', (event) => {
+            if (!uploadState.isUploading) {
+                handleFiles(event.target.files);
+            }
+            fileInput.value = '';
+        });
+
+        cancelUploadBtn.addEventListener('click', () => {
+            if (uploadState.activeRequest) {
+                uploadState.activeRequest.abort();
+                finalizeUploadState();
+                markPendingStatuses('Canceled');
+                handleUploadError('Upload canceled by user.', [], false);
+            }
+        });
+
+        function handleFiles(fileListInput) {
+            if (!fileListInput || fileListInput.length === 0) {
+                return;
+            }
+
+            uploadState.statusMap = new Map();
+            fileList.innerHTML = '';
+            uploadFeedback.textContent = '';
+            uploadProgress.style.display = 'block';
+            resetProgressBar();
+
+            const entries = [];
+            Array.from(fileListInput).forEach((file, index) => {
+                const statusEl = addFileRow(file);
+                const validation = validateFile(file);
+
+                if (!validation.valid) {
+                    updateFileStatus(statusEl, validation.message, 'error');
+                    return;
+                }
+
+                updateFileStatus(statusEl, 'Ready to upload', 'pending');
+                entries.push({ file, statusEl });
+                registerFileElement(file.name, statusEl);
+            });
+
+            if (!entries.length) {
+                setUploadStatus('No valid files to upload.');
+                return;
+            }
+
+            startUpload(entries);
+        }
+
+        function addFileRow(file) {
+            const li = document.createElement('li');
+            li.className = 'file-item';
+
+            const details = document.createElement('div');
+            details.className = 'file-details';
+
+            const nameEl = document.createElement('span');
+            nameEl.className = 'file-name';
+            nameEl.textContent = file.name || 'Untitled file';
+
+            const metaEl = document.createElement('span');
+            metaEl.className = 'file-meta';
+            metaEl.textContent = formatBytes(file.size);
+
+            details.appendChild(nameEl);
+            details.appendChild(metaEl);
+
+            const statusEl = document.createElement('span');
+            statusEl.className = 'file-status';
+            statusEl.textContent = 'Pending';
+
+            li.appendChild(details);
+            li.appendChild(statusEl);
+            fileList.appendChild(li);
+
+            return statusEl;
+        }
+
+        function validateFile(file) {
+            if (!file || !file.name) {
+                return { valid: false, message: 'Missing filename' };
+            }
+
+            const extension = file.name.split('.').pop().toLowerCase();
+            if (!ALLOWED_EXTENSIONS.includes(extension)) {
+                return { valid: false, message: 'Unsupported file type' };
+            }
+
+            if (file.size > MAX_SIZE) {
+                return { valid: false, message: 'File exceeds 50MB limit' };
+            }
+
+            return { valid: true };
+        }
+
+        function registerFileElement(filename, element) {
+            const key = (filename || '').toLowerCase();
+            if (!uploadState.statusMap.has(key)) {
+                uploadState.statusMap.set(key, []);
+            }
+            uploadState.statusMap.get(key).push(element);
+        }
+
+        function startUpload(entries) {
+            const formData = new FormData();
+            entries.forEach(({ file, statusEl }) => {
+                formData.append('files', file);
+                updateFileStatus(statusEl, 'Uploading...', 'pending');
+            });
+
+            const xhr = new XMLHttpRequest();
+            uploadState.activeRequest = xhr;
+            uploadState.isUploading = true;
+            uploadState.lastUploadCount = entries.length;
+            toggleUploadArea(true);
+            setUploadStatus(`Uploading ${entries.length} file(s)...`);
+            uploadFeedback.textContent = '';
+            progressFill.style.width = '5%';
+            progressFill.style.background = '#3498db';
+
+            xhr.open('POST', '/upload');
+
+            xhr.upload.onprogress = (event) => {
+                if (event.lengthComputable) {
+                    const percent = Math.min(100, Math.round((event.loaded / event.total) * 100));
+                    progressFill.style.width = `${percent}%`;
+                }
+            };
+
+            xhr.onreadystatechange = () => {
+                if (xhr.readyState !== XMLHttpRequest.DONE) {
+                    return;
+                }
+
+                let payload = null;
+                if (xhr.responseText) {
+                    try {
+                        payload = JSON.parse(xhr.responseText);
+                    } catch (error) {
+                        console.warn('Unable to parse upload response', error);
+                    }
+                }
+
+                finalizeUploadState();
+
+                if (xhr.status >= 200 && xhr.status < 300) {
+                    handleUploadSuccess(payload || {});
+                } else if (xhr.status === 0) {
+                    handleUploadError('Upload canceled.');
+                } else {
+                    const message = payload?.error || payload?.message || 'Upload failed.';
+                    handleUploadError(message, payload?.results);
+                }
+            };
+
+            xhr.onerror = () => {
+                finalizeUploadState();
+                handleUploadError('Network error during upload.');
+            };
+
+            xhr.send(formData);
+        }
+
+        function handleUploadSuccess(payload) {
+            const totalReported = Array.isArray(payload.results) ? payload.results.length : uploadState.lastUploadCount;
+            const processed = payload.processed_count ?? 0;
+            const summary = `Processed ${processed} of ${totalReported} file(s).`;
+
+            progressFill.style.width = '100%';
+            progressFill.style.background = '#27ae60';
+            setUploadStatus(summary);
+            uploadFeedback.textContent = payload.success ? 'Library updated successfully.' : (payload.error || summary);
+
+            updateResultStatuses(payload.results);
+
+            if (payload.success) {
+                setTimeout(() => window.location.reload(), 1500);
+            }
+        }
+
+        function handleUploadError(message, results = [], markPending = true) {
+            progressFill.style.background = '#dc3545';
+            if (!progressFill.style.width || progressFill.style.width === '0%') {
+                progressFill.style.width = '100%';
+            }
+            setUploadStatus(message);
+            uploadFeedback.textContent = message;
+            updateResultStatuses(results);
+            if (markPending) {
+                markPendingStatuses('Pending retry');
+            }
+        }
+
+        function updateResultStatuses(results) {
+            if (!Array.isArray(results)) {
+                return;
+            }
+
+            results.forEach((entry) => {
+                const key = (entry.filename || '').toLowerCase();
+                const targets = uploadState.statusMap.get(key);
+                if (!targets || targets.length === 0) {
+                    return;
+                }
+
+                const statusEl = targets.shift();
+                const state = entry.success ? 'success' : 'error';
+                const message = entry.message || (entry.success ? 'Processed' : 'Failed');
+                updateFileStatus(statusEl, message, state);
+
+                if (targets.length === 0) {
+                    uploadState.statusMap.delete(key);
+                }
+            });
+        }
+
+        function updateFileStatus(statusEl, message, state) {
+            if (!statusEl) {
+                return;
+            }
+
+            statusEl.textContent = message;
+            statusEl.classList.remove('success', 'error', 'pending');
+            if (state) {
+                statusEl.classList.add(state);
+            }
+        }
+
+        function markPendingStatuses(message) {
+            uploadState.statusMap.forEach((elements) => {
+                elements.forEach((el) => {
+                    if (el.classList.contains('pending')) {
+                        updateFileStatus(el, message, 'error');
+                    }
+                });
+            });
+        }
+
+        function toggleUploadArea(disable) {
+            if (disable) {
+                uploadArea.classList.add('uploading');
+                cancelUploadBtn.disabled = false;
+            } else {
+                uploadArea.classList.remove('uploading');
+                cancelUploadBtn.disabled = true;
+            }
+        }
+
+        function finalizeUploadState() {
+            uploadState.activeRequest = null;
+            uploadState.isUploading = false;
+            toggleUploadArea(false);
+        }
+
+        function resetProgressBar() {
+            progressFill.style.width = '0%';
+            progressFill.style.background = '#3498db';
+            uploadStatus.textContent = 'Select EPUB or PDF files to begin.';
+        }
+
+        function setUploadStatus(message) {
+            uploadStatus.textContent = message;
+        }
+
+        function formatBytes(bytes) {
+            if (typeof bytes !== 'number') {
+                return '';
+            }
+
+            const units = ['B', 'KB', 'MB', 'GB'];
+            let value = bytes;
+            let unitIndex = 0;
+
+            while (value >= 1024 && unitIndex < units.length - 1) {
+                value /= 1024;
+                unitIndex += 1;
+            }
+
+            const precision = unitIndex === 0 ? 0 : 1;
+            return `${value.toFixed(precision)} ${units[unitIndex]}`;
+        }
+    </script>
 </body>
 </html>

@@ -36,13 +36,81 @@
         .nav-btn:hover { background: #3498db; color: white; }
         .nav-btn.disabled { opacity: 0.5; pointer-events: none; border-color: #ccc; color: #ccc; }
 
+        /* Copy Controls */
+        .copy-container {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            z-index: 1000;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            max-width: 260px;
+        }
+        .copy-buttons { display: flex; gap: 10px; }
+        .copy-btn {
+            background: #2c3e50;
+            color: white;
+            border: none;
+            padding: 10px 14px;
+            border-radius: 6px;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-family: -apple-system, sans-serif;
+            font-size: 13px;
+            font-weight: 500;
+            transition: all 0.2s ease;
+            box-shadow: 0 2px 6px rgba(0,0,0,0.15);
+        }
+        .copy-btn.secondary {
+            background: white;
+            color: #2c3e50;
+            border: 1px solid #2c3e50;
+        }
+        .copy-btn:not(.secondary):hover { background: #34495e; transform: translateY(-1px); }
+        .copy-btn.secondary:hover { background: #f1f3f5; color: #000; transform: translateY(-1px); }
+        .copy-btn:active { transform: translateY(0); }
+        .copy-btn.copied { background: #27ae60; color: white; }
+        .copy-btn.error { background: #c0392b; color: white; }
+        .copy-icon {
+            width: 16px;
+            height: 16px;
+            background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='white' viewBox='0 0 24 24'%3E%3Cpath d='M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z'/%3E%3C/svg%3E") no-repeat center;
+            background-size: contain;
+        }
+        .copy-btn.copied .copy-icon {
+            background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='white' viewBox='0 0 24 24'%3E%3Cpath d='M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z'/%3E%3C/svg%3E") no-repeat center;
+            background-size: contain;
+        }
+        .copy-status {
+            font-family: -apple-system, sans-serif;
+            font-size: 12px;
+            color: #2c3e50;
+            min-height: 1.2em;
+        }
+
     </style>
 </head>
 <body>
+    <!-- Copy Button -->
+    <div class="copy-container" role="region" aria-label="Copy actions">
+        <div class="copy-buttons">
+            <button class="copy-btn" type="button" data-copy-action="chapter">
+                <span class="copy-icon"></span>
+                <span>Copy Chapter</span>
+            </button>
+            <button class="copy-btn secondary" type="button" data-copy-action="selection">
+                <span>Copy Selection</span>
+            </button>
+        </div>
+        <div class="copy-status" id="copyStatus" aria-live="polite"></div>
+    </div>
 
     <!-- SIDEBAR -->
     <div id="sidebar">
-        <a href="/" class="nav-home">← Back to Library</a>
+        <a href="/" class="nav-home">&larr; Back to Library</a>
         <div class="nav-header">{{ book.metadata.title }}</div>
 
         <!-- Recursive Macro for TOC -->
@@ -78,8 +146,9 @@
 
                        BETTER FIX: Use JavaScript to match filenames.
                     -->
-                    <a href="#" onclick="findAndGo('{{ item.file_href }}')"
-                       class="toc-link {% if is_active %}active{% endif %}">
+                    <a href="#"
+                       class="toc-link {% if is_active %}active{% endif %}"
+                       data-file="{{ item.file_href }}">
                         {{ item.title }}
                     </a>
 
@@ -103,9 +172,9 @@
 
             <div class="chapter-nav">
                 {% if prev_idx is not none %}
-                    <a href="/read/{{ book_id }}/{{ prev_idx }}" class="nav-btn">← Previous</a>
+                    <a href="/read/{{ book_id }}/{{ prev_idx }}" class="nav-btn">&larr; Previous</a>
                 {% else %}
-                    <span class="nav-btn disabled">← Previous</span>
+                    <span class="nav-btn disabled">&larr; Previous</span>
                 {% endif %}
 
                 <span style="color: #999; padding: 10px;">
@@ -113,42 +182,157 @@
                 </span>
 
                 {% if next_idx is not none %}
-                    <a href="/read/{{ book_id }}/{{ next_idx }}" class="nav-btn">Next →</a>
+                    <a href="/read/{{ book_id }}/{{ next_idx }}" class="nav-btn">Next &rarr;</a>
                 {% else %}
-                    <span class="nav-btn disabled">Next →</span>
+                    <span class="nav-btn disabled">Next &rarr;</span>
                 {% endif %}
             </div>
         </div>
     </div>
 
+    <script id="readerData" type="application/json">
+        {{ {
+            "bookTitle": book.metadata.title,
+            "chapterTitle": current_chapter.title
+        } | tojson }}
+    </script>
+
     <script>
         // Helper to map TOC filenames to Spine Indices
-        // Pass the spine data from python to JS
         const spineMap = {
             {% for ch in book.spine %}
-            "{{ ch.href }}": {{ ch.order }},
+            {{ ch.href | tojson }}: {{ ch.order }}{% if not loop.last %},{% endif %}
             {% endfor %}
         };
 
         function findAndGo(filename) {
-            // The TOC usually has specific filenames e.g. "text/part001.html"
-            // Sometimes it has anchors "text/part001.html#header"
-            // We strip the anchor to find the page index
             const cleanFile = filename.split('#')[0];
-            const anchor = filename.split('#')[1];
-
             const idx = spineMap[cleanFile];
 
             if (idx !== undefined) {
-                let url = "/read/{{ book_id }}/" + idx;
-                // If there was an anchor, we could try to scroll to it,
-                // but simple page loads often lose anchor position without extra JS.
-                // Let's just go to the page.
+                const url = "/read/{{ book_id }}/" + idx;
                 window.location.href = url;
             } else {
-                console.log("Could not find index for", filename);
+                console.warn("Could not find index for", filename);
             }
+        }
+
+        const readerDataEl = document.getElementById('readerData');
+        const readerData = readerDataEl ? JSON.parse(readerDataEl.textContent) : {};
+        const copyStatus = document.getElementById('copyStatus');
+        const chapterContentEl = document.querySelector('.book-content');
+        const copyButtons = document.querySelectorAll('[data-copy-action]');
+
+        if (copyStatus) {
+            copyStatus.hidden = true;
+        }
+
+        document.querySelectorAll('.toc-link[data-file]').forEach((link) => {
+            link.addEventListener('click', (event) => {
+                event.preventDefault();
+                const targetFile = link.dataset.file;
+                if (targetFile) {
+                    findAndGo(targetFile);
+                }
+            });
+        });
+
+        copyButtons.forEach((button) => {
+            button.addEventListener('click', async () => {
+                const action = button.dataset.copyAction || 'chapter';
+                try {
+                    const payload = buildCopyPayload(action);
+                    await writeToClipboard(payload);
+                    setCopyFeedback(button, 'Copied!');
+                } catch (error) {
+                    const message = error && error.message ? error.message : 'Copy failed';
+                    setCopyFeedback(button, message, true);
+                    console.error('Copy failed:', error);
+                }
+            });
+        });
+
+        function buildCopyPayload(action) {
+            const bookTitle = readerData.bookTitle || '';
+
+            if (action === 'selection') {
+                const selection = window.getSelection();
+                const selectedText = selection ? selection.toString().trim() : '';
+                if (!selectedText) {
+                    throw new Error('Highlight text to copy.');
+                }
+                return formatCopyText(bookTitle, 'Selection', selectedText);
+            }
+
+            if (!chapterContentEl) {
+                throw new Error('Unable to locate chapter content.');
+            }
+
+            const chapterText = chapterContentEl.innerText.trim();
+            if (!chapterText) {
+                throw new Error('Chapter is empty.');
+            }
+
+            const chapterTitle = readerData.chapterTitle || '';
+            return formatCopyText(bookTitle, chapterTitle, chapterText);
+        }
+
+        function formatCopyText(bookTitle, sectionTitle, body) {
+            const headerParts = [bookTitle, sectionTitle].filter(Boolean);
+            return headerParts.length ? `${headerParts.join(' - ')}\n\n${body}` : body;
+        }
+
+        async function writeToClipboard(text) {
+            if (navigator.clipboard && window.isSecureContext) {
+                await navigator.clipboard.writeText(text);
+                return;
+            }
+
+            await new Promise((resolve, reject) => {
+                const textArea = document.createElement('textarea');
+                textArea.value = text;
+                textArea.setAttribute('readonly', '');
+                textArea.style.position = 'fixed';
+                textArea.style.top = '-1000px';
+                document.body.appendChild(textArea);
+                textArea.select();
+
+                try {
+                    document.execCommand('copy');
+                    resolve();
+                } catch (error) {
+                    reject(error);
+                } finally {
+                    document.body.removeChild(textArea);
+                }
+            });
+        }
+
+        function setCopyFeedback(button, message, isError = false) {
+            if (!copyStatus) {
+                return;
+            }
+
+            copyStatus.textContent = message;
+            copyStatus.style.color = isError ? '#c0392b' : '#2c3e50';
+            copyStatus.hidden = !message;
+
+            button.classList.remove('copied', 'error');
+            button.classList.add(isError ? 'error' : 'copied');
+
+            if (button._copyTimer) {
+                clearTimeout(button._copyTimer);
+            }
+
+            button._copyTimer = setTimeout(() => {
+                button.classList.remove('copied', 'error');
+                if (copyStatus.textContent === message) {
+                    copyStatus.textContent = '';
+                    copyStatus.hidden = true;
+                }
+            }, 2000);
         }
     </script>
 </body>
 </html>
+
